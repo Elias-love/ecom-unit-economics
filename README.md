@@ -1,5 +1,6 @@
 # ecom-unit-economics｜电商商家投入产出与单位经济学分析
 
+[![tests](https://github.com/Elias-love/ecom-unit-economics/actions/workflows/tests.yml/badge.svg)](https://github.com/Elias-love/ecom-unit-economics/actions/workflows/tests.yml)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![DuckDB](https://img.shields.io/badge/DuckDB-SQL-yellow)
 ![Streamlit](https://img.shields.io/badge/Streamlit-dashboard-red)
