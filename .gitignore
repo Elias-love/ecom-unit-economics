@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.DS_Store
+.idea/
+.vscode/
+.streamlit/
+
+# 由 setup_data.py 生成，不提交二进制
+*.duckdb
