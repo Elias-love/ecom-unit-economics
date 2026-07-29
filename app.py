@@ -12,6 +12,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+from query_rules import filter_merchants
 
 DB = "ecom_unit_econ.duckdb"
 st.set_page_config(page_title="电商商家投入产出分析", layout="wide")
@@ -94,29 +95,36 @@ def load_tier_channel() -> pd.DataFrame:
 
 
 @st.cache_data
-def load_monthly_trend() -> pd.DataFrame:
-    return con.execute("""
+def load_monthly_trend(tiers: tuple[str, ...]) -> pd.DataFrame:
+    placeholders = ",".join("?" for _ in tiers)
+    return con.execute(f"""
         WITH o AS (
             SELECT date_trunc('month', dt) AS mon,
                 SUM(gmv - refund_amt) AS net_gmv,
                 SUM(cost_price) AS total_cost,
                 SUM((gmv - refund_amt) * commission_rate) AS comm
-            FROM dws_merchant_order_1d GROUP BY 1
+            FROM dws_merchant_order_1d o
+            JOIN dim_merchant d ON o.merchant_id = d.merchant_id
+            WHERE d.tier IN ({placeholders})
+            GROUP BY 1
         ),
         ad AS (
             SELECT date_trunc('month', dt) AS mon, SUM(spend_amt) AS spend
-            FROM dws_merchant_ad_1d GROUP BY 1
+            FROM dws_merchant_ad_1d a
+            JOIN dim_merchant d ON a.merchant_id = d.merchant_id
+            WHERE d.tier IN ({placeholders})
+            GROUP BY 1
         )
         SELECT o.mon,
             ROUND((o.net_gmv - o.total_cost - o.comm - ad.spend) / o.net_gmv, 4) AS 贡献毛利率,
             ROUND(ad.spend / o.net_gmv, 4) AS 营销费率
         FROM o JOIN ad ON o.mon = ad.mon ORDER BY o.mon
-    """).df()
+    """, list(tiers) + list(tiers)).df()
 
 
 # ---------- 页面 ----------
 st.title("📊 电商商家投入产出与单位经济学分析")
-st.caption("个人自主项目 · 模拟数据 · 演示 SQL + 指标体系 + BI + AI 取数的端到端能力")
+st.caption("个人自主项目 · 模拟数据 · SQL + 指标口径治理 + BI + 可审计规则查询")
 
 merchant = load_merchant_summary()
 
@@ -124,6 +132,9 @@ merchant = load_merchant_summary()
 st.sidebar.header("筛选")
 sel_tiers = st.sidebar.multiselect(
     "商家层级", options=["S", "A", "B", "C"], default=["S", "A", "B", "C"])
+if not sel_tiers:
+    st.warning("请至少选择一个商家层级。")
+    st.stop()
 view = merchant[merchant.tier.isin(sel_tiers)]
 
 # ===== 1. KPI 卡片 =====
@@ -143,7 +154,10 @@ left, right = st.columns(2)
 with left:
     st.subheader("Tier × 渠道 营销效率（ROAS）")
     tc = load_tier_channel()
-    pivot = tc.pivot(index="channel", columns="tier", values="roas")[["S", "A", "B", "C"]]
+    tc = tc[tc["tier"].isin(sel_tiers)]
+    pivot = tc.pivot(index="channel", columns="tier", values="roas").reindex(
+        columns=sel_tiers
+    )
     fig = px.imshow(pivot, text_auto=True, color_continuous_scale="RdYlGn",
                     aspect="auto", labels=dict(color="ROAS"))
     fig.update_layout(height=320, margin=dict(l=10, r=10, t=10, b=10))
@@ -185,7 +199,7 @@ st.divider()
 
 # ===== 4. 月度趋势 =====
 st.subheader("月度趋势：贡献毛利率 vs 营销费率")
-trend = load_monthly_trend()
+trend = load_monthly_trend(tuple(sel_tiers))
 trend["月份"] = trend["mon"].dt.strftime("%Y-%m")
 fig3 = go.Figure()
 fig3.add_trace(go.Scatter(x=trend["月份"], y=trend["贡献毛利率"],
@@ -198,29 +212,17 @@ st.plotly_chart(fig3, use_container_width=True)
 
 st.divider()
 
-# ===== 5. AI 取数（演示）=====
-# —— 你的差异化在这里 ——
-# 下面是一个"自然语言问数"的最小演示：用简单规则把中文问题翻译成对 DataFrame 的过滤。
-# 真正的产品里，这里应替换为一次 LLM 调用（NL2SQL）：把用户问题 + 表结构发给大模型，
-# 让它生成 SQL，再到 DuckDB 执行。可参考：
-#   client.messages.create(model="claude-...", messages=[{"role":"user",
-#       "content": f"表结构:{schema}\n问题:{q}\n只输出 DuckDB SQL"}])
-st.subheader("💬 AI 取数（演示）")
-st.caption("演示：用一句话查数据。当前为规则版 demo，真实版本可替换为 LLM 生成 SQL（NL2SQL）。")
+# ===== 5. 自然语言规则查询（受治理的语义层雏形）=====
+st.subheader("💬 自然语言规则查询")
+st.caption("当前是可审计的规则解析，不宣称任意 NL2SQL；界面会展示实际应用的筛选条件。")
 q = st.text_input("试试问：B级 营销费率超过30% 亏损商家 / S级 明星商家",
                   value="B级 营销费率超过30% 的亏损商家")
 if q:
-    res = merchant.copy()
-    if "S级" in q: res = res[res.tier == "S"]
-    if "A级" in q: res = res[res.tier == "A"]
-    if "B级" in q: res = res[res.tier == "B"]
-    if "C级" in q: res = res[res.tier == "C"]
-    if "30%" in q or "亏损" in q:
-        res = res[res.marketing_ratio > 0.30]
-    if "亏损" in q:
-        res = res[res.contribution_margin < 0]
-    if "明星" in q:
-        res = res[res.risk_label.str.startswith("🟢")]
+    res, applied = filter_merchants(q, merchant)
+    if applied:
+        st.caption("已应用条件：" + "；".join(applied))
+    else:
+        st.warning("未识别到支持的条件，当前返回全量商家；请参考输入框示例。")
     st.write(f"命中 **{len(res)}** 个商家，合计贡献毛利 **¥{res.contribution_margin.sum():,.0f}**")
     st.dataframe(res[["merchant_name", "tier", "net_gmv", "marketing_ratio",
                       "contribution_margin", "risk_label"]], use_container_width=True)

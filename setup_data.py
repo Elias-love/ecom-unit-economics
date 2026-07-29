@@ -59,7 +59,10 @@ def gen_orders(rng, merchants):
         for dt in DATES:
             gmv = max(500, rng.normal(p["gmv"] * strength, p["gmv"] * 0.20))
             refund = gmv * max(0, rng.normal(p["refund"], 0.02))
-            cost = gmv * min(0.95, rng.normal(p["cost"], 0.03))
+            # 商家损益视角：退款商品假设可退回库存，因此 COGS 按净GMV计。
+            # 若业务上退款不退货/商品报废，应另建退货损失字段，而不是混在 COGS。
+            net_gmv = gmv - refund
+            cost = net_gmv * min(0.95, rng.normal(p["cost"], 0.03))
             rows.append({
                 "merchant_id": m.merchant_id,
                 "dt": dt.date(),
