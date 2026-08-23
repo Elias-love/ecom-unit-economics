@@ -7,12 +7,14 @@ app.py —— 电商商家投入产出分析 · Streamlit 看板
     python setup_data.py            # 生成模拟数仓
     streamlit run app.py            # 打开 http://localhost:8501
 """
+import threading
+
 import duckdb
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
-from query_rules import filter_merchants
+from query_rules import filter_merchants, risk_label
 
 DB = "ecom_unit_econ.duckdb"
 st.set_page_config(page_title="电商商家投入产出分析", layout="wide")
@@ -21,10 +23,28 @@ st.set_page_config(page_title="电商商家投入产出分析", layout="wide")
 # ---------- 数据层：所有查询集中在这里（也方便你练 SQL） ----------
 @st.cache_resource
 def get_con():
+    """全局只读连接。
+
+    @st.cache_resource 的对象在所有会话/线程间共享，而 DuckDB 的 Python
+    Connection 不是线程安全的：多个会话同时 execute 会互相踩到游标。
+    因此所有查询统一走 run_sql()，由一把锁串行化。
+    """
     return duckdb.connect(DB, read_only=True)
 
 
+@st.cache_resource
+def get_con_lock():
+    return threading.Lock()
+
+
 con = get_con()
+
+
+def run_sql(sql: str, params: list | None = None) -> pd.DataFrame:
+    """串行执行只读查询并返回 DataFrame。所有取数都必须经过这里。"""
+    with get_con_lock():
+        cursor = con.execute(sql, params) if params else con.execute(sql)
+        return cursor.df()
 
 
 @st.cache_data
@@ -66,24 +86,15 @@ def load_merchant_summary() -> pd.DataFrame:
     JOIN order_base o ON d.merchant_id = o.merchant_id
     LEFT JOIN ad_base a ON d.merchant_id = a.merchant_id
     """
-    df = con.execute(sql).df()
-
-    def label(r):
-        if r.marketing_ratio > 0.30 and r.contribution_margin < 0:
-            return "🔴 高风险：烧钱无贡献"
-        if r.marketing_ratio > 0.25 and r.contribution_margin_rate < 0.05:
-            return "🟡 预警：利润空间薄"
-        if r.contribution_margin_rate > 0.20 and (r.roas or 0) > 5:
-            return "🟢 明星商家"
-        return "⚪ 正常"
-
-    df["risk_label"] = df.apply(label, axis=1)
+    df = run_sql(sql)
+    # 标签规则放在 query_rules 里与规则查询共用，避免看板和查询两套口径。
+    df["risk_label"] = df.apply(risk_label, axis=1)
     return df
 
 
 @st.cache_data
 def load_tier_channel() -> pd.DataFrame:
-    return con.execute("""
+    return run_sql("""
         SELECT d.tier, a.channel,
             COUNT(DISTINCT a.merchant_id)                  AS merchant_cnt,
             SUM(a.spend_amt)                               AS total_spend,
@@ -91,13 +102,19 @@ def load_tier_channel() -> pd.DataFrame:
         FROM dws_merchant_ad_1d a
         JOIN dim_merchant d ON a.merchant_id = d.merchant_id
         GROUP BY d.tier, a.channel
-    """).df()
+    """)
 
 
 @st.cache_data
 def load_monthly_trend(tiers: tuple[str, ...]) -> pd.DataFrame:
+    """月度贡献毛利率与营销费率趋势。
+
+    用 LEFT JOIN 而不是 JOIN：某月若完全没有广告投放，内连接会让**整个月**
+    从趋势图上消失，看板上表现为断档而不是"营销费率为 0"。
+    分母一律加 NULLIF，与本文件其他查询保持同一套除零口径。
+    """
     placeholders = ",".join("?" for _ in tiers)
-    return con.execute(f"""
+    return run_sql(f"""
         WITH o AS (
             SELECT date_trunc('month', dt) AS mon,
                 SUM(gmv - refund_amt) AS net_gmv,
@@ -116,10 +133,11 @@ def load_monthly_trend(tiers: tuple[str, ...]) -> pd.DataFrame:
             GROUP BY 1
         )
         SELECT o.mon,
-            ROUND((o.net_gmv - o.total_cost - o.comm - ad.spend) / o.net_gmv, 4) AS 贡献毛利率,
-            ROUND(ad.spend / o.net_gmv, 4) AS 营销费率
-        FROM o JOIN ad ON o.mon = ad.mon ORDER BY o.mon
-    """, list(tiers) + list(tiers)).df()
+            ROUND((o.net_gmv - o.total_cost - o.comm - COALESCE(ad.spend, 0))
+                  / NULLIF(o.net_gmv, 0), 4) AS 贡献毛利率,
+            ROUND(COALESCE(ad.spend, 0) / NULLIF(o.net_gmv, 0), 4) AS 营销费率
+        FROM o LEFT JOIN ad ON o.mon = ad.mon ORDER BY o.mon
+    """, list(tiers) + list(tiers))
 
 
 # ---------- 页面 ----------
