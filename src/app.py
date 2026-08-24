@@ -1,11 +1,11 @@
 """
 app.py —— 电商商家投入产出分析 · Streamlit 看板
-数据源：ecom_unit_econ.duckdb（先运行 `python setup_data.py` 生成）
+数据源：ecom_unit_econ.duckdb（先运行 `python src/setup_data.py` 生成）
 
 用法（Mac 终端）：
     pip install -r requirements.txt
-    python setup_data.py            # 生成模拟数仓
-    streamlit run app.py            # 打开 http://localhost:8501
+    python src/setup_data.py        # 生成模拟数仓（写在仓库根）
+    streamlit run src/app.py        # 打开 http://localhost:8501
 """
 import threading
 

@@ -12,7 +12,7 @@
 
 用法：
     pip install duckdb numpy pandas
-    python setup_data.py            # 生成 ecom_unit_econ.duckdb
+    python src/setup_data.py        # 在仓库根生成 ecom_unit_econ.duckdb
 """
 
 import numpy as np
