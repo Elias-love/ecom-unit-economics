@@ -70,7 +70,7 @@ def test_contribution_margin_waterfall_consistent(con):
 
 
 def test_bc_has_loss_tail(con):
-    # 植入规律：B/C 存在贡献毛利为负的尾部（约两成量级）
+    # 植入规律：B/C 存在贡献毛利为负的尾部（当前种子下约 13%，断言放宽到 5%~35% 容纳种子变化）
     df = _merchant_summary(con)
     bc = df[df.tier.isin(["B", "C"])]
     neg_ratio = (bc.cm < 0).mean()
